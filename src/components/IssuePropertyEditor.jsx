@@ -21,11 +21,17 @@ const IssuePropertyEditor = () => {
     const jiraServer = useSelector(selectJiraServer);
     const [isCopiedSnackbarVisible, setIsCopiedSnackbarVisible] = useState(false);
     const [issueTypeIconFailed, setIssueTypeIconFailed] = useState(false);
+    const [isCommentDialogOpen, setIsCommentDialogOpen] = useState(false);
+    const [commentText, setCommentText] = useState("");
+    const [isSubmittingComment, setIsSubmittingComment] = useState(false);
+    const [commentSubmissionError, setCommentSubmissionError] = useState("");
+    const [commentsReloadVersion, setCommentsReloadVersion] = useState(0);
     const [commentsState, setCommentsState] = useState({
         issueId: null,
         comments: [],
         error: "",
     });
+    const commentDialogRef = useRef(null);
     const snackbarTimerRef = useRef(null);
 
     useEffect(() => {
@@ -39,6 +45,12 @@ const IssuePropertyEditor = () => {
     useEffect(() => {
         setIssueTypeIconFailed(false);
     }, [selectedIssue.issueTypeIcon]);
+
+    useEffect(() => {
+        if (isCommentDialogOpen && !commentDialogRef.current?.open) {
+            commentDialogRef.current?.showModal();
+        }
+    }, [isCommentDialogOpen]);
 
     useEffect(() => {
         if (selectedIssue.issueId === null) {
@@ -81,7 +93,7 @@ const IssuePropertyEditor = () => {
             });
 
         return () => controller.abort();
-    }, [selectedIssue.issueId]);
+    }, [selectedIssue.issueId, commentsReloadVersion]);
 
     const handleSummaryChange = (event) => {}
     const handleStatusChange = (event) => {}
@@ -111,6 +123,37 @@ const IssuePropertyEditor = () => {
             }, 3000);
         } catch (error) {
             console.error("Не удалось скопировать ссылку на задачу:", error);
+        }
+    };
+
+    const handleSubmitComment = async () => {
+        if (!selectedIssue.key || !commentText.trim() || isSubmittingComment) {
+            return;
+        }
+
+        const issueKey = selectedIssue.key;
+        setIsSubmittingComment(true);
+        setCommentSubmissionError("");
+
+        try {
+            await axios.post(
+                `${BACKEND_URI}issues/${encodeURIComponent(issueKey)}/comments`,
+                { body: commentText },
+            );
+            setIsCommentDialogOpen(false);
+            setCommentText("");
+            if (selectedIssue.key === issueKey) {
+                setCommentsReloadVersion((version) => version + 1);
+            }
+        } catch (error) {
+            console.error("Не удалось добавить комментарий к задаче:", error);
+            setCommentSubmissionError(
+                error.response?.data?.error ??
+                    error.message ??
+                    "Не удалось добавить комментарий.",
+            );
+        } finally {
+            setIsSubmittingComment(false);
         }
     };
 
@@ -381,6 +424,64 @@ const IssuePropertyEditor = () => {
                         </ul>
                     )}
                 </section>
+            )}
+            <div className={styles.addComment}>
+                <button
+                    type="button"
+                    disabled={!selectedIssue.key}
+                    onClick={() => {
+                        setCommentSubmissionError("");
+                        setIsCommentDialogOpen(true);
+                    }}
+                >
+                    Добавить комментарий
+                </button>
+            </div>
+            {isCommentDialogOpen && (
+                <dialog
+                    ref={commentDialogRef}
+                    className={styles.commentDialog}
+                    aria-labelledby="add_comment_heading"
+                    onCancel={(event) => {
+                        event.preventDefault();
+                        if (!isSubmittingComment) {
+                            setIsCommentDialogOpen(false);
+                        }
+                    }}
+                >
+                    <h3 id="add_comment_heading">Добавить комментарий</h3>
+                    <textarea
+                        autoFocus
+                        rows={6}
+                        value={commentText}
+                        onChange={(event) => setCommentText(event.target.value)}
+                        aria-label="Текст комментария"
+                        disabled={isSubmittingComment}
+                    />
+                    {commentSubmissionError && (
+                        <p className={styles.commentError} role="alert">
+                            {commentSubmissionError}
+                        </p>
+                    )}
+                    <div className={styles.commentDialogButtons}>
+                        <button
+                            type="button"
+                            disabled={
+                                isSubmittingComment || !commentText.trim()
+                            }
+                            onClick={handleSubmitComment}
+                        >
+                            {isSubmittingComment ? "Отправка..." : "Добавить"}
+                        </button>
+                        <button
+                            type="button"
+                            disabled={isSubmittingComment}
+                            onClick={() => setIsCommentDialogOpen(false)}
+                        >
+                            Отмена
+                        </button>
+                    </div>
+                </dialog>
             )}
             {isCopiedSnackbarVisible && (
                 <div className={styles.snackbar} role="status" aria-live="polite">

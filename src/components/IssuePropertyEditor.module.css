@@ -229,6 +229,52 @@
     overflow-wrap: anywhere;
 }
 
+.addComment {
+    grid-column: 1 / -1;
+    margin: 12px 0;
+}
+
+.commentDialog {
+    position: fixed;
+    inset: 50% auto auto 50%;
+    transform: translate(-50%, -50%);
+    z-index: 1000;
+    width: min(90vw, 480px);
+    padding: 20px;
+    border: 1px solid var(--color-border);
+    border-radius: 12px;
+    background: var(--color-surface);
+    color: var(--color-text);
+    box-shadow: var(--shadow-card);
+}
+
+.commentDialog::backdrop {
+    background: rgba(15, 23, 42, 0.35);
+}
+
+.commentDialog h3 {
+    margin: 0 0 12px;
+}
+
+.commentDialog textarea {
+    box-sizing: border-box;
+    width: 100%;
+    font: inherit;
+    resize: vertical;
+}
+
+.commentDialogButtons {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.commentError {
+    margin: 8px 0 0;
+    color: var(--color-danger, #b42318);
+}
+
 
 label {
     color: var(--color-text-muted);

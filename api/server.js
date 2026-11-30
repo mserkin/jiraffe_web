@@ -398,8 +398,6 @@ async function insertQuery(req, res) {
             order: next_order
         });
 
-        console.log(query);
-
         const queryDocument = query.toObject({ versionKey: false });
         delete queryDocument._id;
 
@@ -433,9 +431,7 @@ async function swapQueries(req, res) {
         }
 
         const query1 = await Query.findOne({id: req.body.firstId}, { _id: 0 });
-        console.log(query1);
         const query2 = await Query.findOne({id: req.body.secondId}, { _id: 0 });
-        console.log(query2);
 
         await Query.bulkWrite([
             {
@@ -745,7 +741,6 @@ async function getSprints(req, res) {
         };
 
         // Устанавливает соединение и проверяет credentials через /myself
-        console.log(`Вызов 1: Инициализация(${JSON.stringify(config)})`);
         const jira1 = await JiraClient.getConnection(config);
     
         // Запрашиваем спринты, используя метод созданного подключения
@@ -777,8 +772,6 @@ async function getSprints(req, res) {
                 hasMore = chunk.length === pageSize;
             }
         }
-
-        console.log("Спринты получены:", sprints);
 
         return res.status(200).json(filterAndSortSprints(sprints));
     } catch (error) {
@@ -1023,7 +1016,6 @@ async function getIssueComments(req, res) {
         };
 
         // Устанавливает соединение и проверяет credentials через /myself
-        console.log(`Вызов 1: Инициализация(${JSON.stringify(config)})`);
         const jira1 = await JiraClient.getConnection(config);
     
         const response = await jira1.request(
@@ -1036,6 +1028,48 @@ async function getIssueComments(req, res) {
         return res
             .status(500)
             .json({ error: `Ошибка сервера при получении информации о комментариях: ${error}` });
+    }
+}
+
+async function addIssueComment(req, res) {
+    console.log("Entered addIssueComment");
+    try {
+        const { issueKey } = req.params;
+        const { body } = req.body ?? {};
+
+        if (typeof body !== "string" || !body.trim()) {
+            return res.status(400).json({ error: "Текст комментария не может быть пустым." });
+        }
+
+        const settings = await Settings.findOne(
+            {},
+            { _id: 0, "teamMembers._id": 0 },
+        );
+        if (!settings) {
+            return res.status(500).json({ error: "Настройки Jira не найдены." });
+        }
+
+        const config = {
+            baseUrl: settings.jiraServer,
+            username: settings.jiraLogin,
+            password: settings.jiraPassword,
+        };
+        const jira = await JiraClient.getConnection(config);
+        console.log(`Добавление комментария к задаче ${issueKey}: ${JSON.stringify({ body })}`);
+        const response = await jira.request(
+            `/rest/api/2/issue/${encodeURIComponent(issueKey)}/comment`,
+            {
+                method: "POST",
+                body: JSON.stringify({ body }),
+            },
+        );
+
+        return res.status(201).json(response);
+    } catch (error) {
+        console.error("Не удалось добавить комментарий в Jira:", error);
+        return res.status(500).json({
+            error: `Ошибка сервера при добавлении комментария: ${error.message}`,
+        });
     }
 }
 
@@ -1203,6 +1237,10 @@ app.post("/search/cancel/:taskId", (req, res) => {
 
 app.get("/issues/:issueId/comments", (req, res) => {
     getIssueComments(req, res)
+});
+
+app.post("/issues/:issueKey/comments", (req, res) => {
+    addIssueComment(req, res);
 });
 
 app.listen(PORT, () => {
