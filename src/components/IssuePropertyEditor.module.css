@@ -121,6 +121,14 @@
     cursor: not-allowed;
 }
 
+:global(:root[data-theme='dark']) .copyKeyButtonDisabled,
+:global(:root[data-theme='dark']) .copyKeyButton:disabled {
+    border-color: transparent;
+    background: transparent;
+    background-color: transparent;
+    box-shadow: none;
+}
+
 .snackbar {
     position: fixed;
     left: 50%;

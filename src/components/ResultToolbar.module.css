@@ -43,6 +43,7 @@ ul {
 
 :global(:root[data-theme='dark']) .toolbarIconItem button {
     background: transparent;
+    color: inherit;
 }
 
 .toolbarIconItem button:hover:not(:disabled),
