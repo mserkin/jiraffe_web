@@ -17,6 +17,17 @@ const IssuePropertyEditor = () => {
     const selectedIssue = useSelector(selectSelectedIssue);
     const issueTypes = useSelector(selectIssueTypes);
     const sprints = useSelector(selectSprints);
+    const issueSprint = selectedIssue.sprints[selectedIssue.sprints.length - 1];
+    const issueSprintId =
+        typeof issueSprint === "string"
+            ? issueSprint.match(/\bid=(\d+)/)?.[1]
+            : issueSprint?.id;
+    const selectedSprint =
+        issueSprintId == null
+            ? undefined
+            : sprints.find(
+                  (sprint) => String(sprint.id) === String(issueSprintId),
+              );
     const teamMembers = useSelector(selectTeamMembers);
     const jiraServer = useSelector(selectJiraServer);
     const [isCopiedSnackbarVisible, setIsCopiedSnackbarVisible] = useState(false);
@@ -272,19 +283,20 @@ const IssuePropertyEditor = () => {
                     id="issue_sprint"
                     disabled={selectedIssue.key === null}
                     name="select"
-                    value={
-                        selectedIssue.sprint ? selectedIssue.sprint : "unknown"
-                    }
+                    value={selectedSprint?.name ?? ""}
                     onChange={handleSprintChange}
                 >
                     {selectedIssue.key === null ? 
-                        <option value="unknown"></option>
+                        <option value=""></option>
                         : 
-                        sprints.map((sprint) => (
-                            <option key={sprint.id} value={sprint.name}>
-                                {sprint.name}
-                            </option>
-                        ))
+                        <>
+                            <option value=""></option>
+                            {sprints.map((sprint) => (
+                                <option key={sprint.id} value={sprint.name}>
+                                    {sprint.name}
+                                </option>
+                            ))}
+                        </>
                     }
                 </select>
             </div>
