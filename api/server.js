@@ -1,11 +1,11 @@
 import express from "express";
 import { connect, Schema, model } from "mongoose";
 import cors from "cors";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { env } from "node:process";
 import { MONGO_LOGIN, MONGO_PASSWORD } from "./credits.js";
 import JiraClient from "./jira_client.js";
 import { v4 as uuidv4 } from 'uuid'; // Установите через npm i uuid для генерации ID задач
-import { count } from "node:console";
 
 // Хранилище для фоновых задач
 const activeTasks = new Map();
@@ -114,15 +114,14 @@ const IssueTypeSchema = new Schema({
 
 const IssueTypesSchema = new Schema([IssueTypeSchema], { collection: "issue-types" });
 
-const JiraMockSchema = new Schema(
+const DemoResponseSchema = new Schema(
     {
-        method: Schema.Types.Mixed,
-        path: Schema.Types.Mixed,
-        query: Schema.Types.Mixed,
-        body: Schema.Types.Mixed,
+        requestKey: { type: String, required: true, unique: true },
+        request: Schema.Types.Mixed,
+        statusCode: Number,
         response: Schema.Types.Mixed,
     },
-    { collection: "jira-mocks", strict: false },
+    { collection: "demo-responses", timestamps: true },
 );
 
 
@@ -131,204 +130,148 @@ const Settings = model("Settings", SettingsSchema);
 const ExportSettings = model("ExportSettings", ExportSettingsSchema);
 const LinkTypes = model("LinkTypes", LinkTypesSchema);
 const IssueTypes = model("IssueTypes", IssueTypesSchema);
-const JiraMock = model("JiraMock", JiraMockSchema);
+const DemoResponse = model("DemoResponse", DemoResponseSchema);
 
-function matchesMockPath(mockPath, requestPath) {
-    if (mockPath === null || mockPath === undefined) {
-        return true;
+function isDemoTrackedRequest(req) {
+    if (req.method === "GET") {
+        return [
+            "/search",
+            "/settings",
+            "/settings/export",
+            "/link-types",
+            "/sprints",
+            "/queries",
+            "/issue-types",
+        ].includes(req.path) ||
+            /^\/search\/status\/[^/]+$/.test(req.path) ||
+            /^\/queries\/[^/]+$/.test(req.path);
     }
 
-    if (typeof mockPath !== "string") {
-        return false;
-    }
-
-    const mockSegments = mockPath.split("/");
-    const requestSegments = requestPath.split("/");
-
-    return (
-        mockSegments.length === requestSegments.length &&
-        mockSegments.every(
-            (segment, index) =>
-                segment.startsWith(":") || segment === requestSegments[index],
-        )
-    );
+    return req.method === "POST" && req.path === "/search/start";
 }
 
-function normalizeMockQuery(query) {
-    if (typeof query === "string") {
-        return [...new URLSearchParams(query.replace(/^\?/, "")).entries()]
-            .sort(([keyA, valueA], [keyB, valueB]) =>
-                keyA.localeCompare(keyB) || valueA.localeCompare(valueB),
-            );
-    }
-
-    if (query && typeof query === "object" && !Array.isArray(query)) {
-        return Object.entries(query)
-            .flatMap(([key, value]) =>
-                (Array.isArray(value) ? value : [value]).map((item) => [
-                    key,
-                    String(item),
-                ]),
-            )
-            .sort(([keyA, valueA], [keyB, valueB]) =>
-                keyA.localeCompare(keyB) || valueA.localeCompare(valueB),
-            );
-    }
-
-    return null;
-}
-
-function matchesMockQuery(mockQuery, requestUrl, ignoredRequestKeys = []) {
-    if (mockQuery === null || mockQuery === undefined) {
-        return true;
-    }
-
-    const requestQuery = normalizeMockQuery(
-        new URL(requestUrl, "http://localhost").searchParams.toString(),
-    ).filter(([key]) => !ignoredRequestKeys.includes(key));
-    const expectedQuery = normalizeMockQuery(mockQuery);
-
-    return (
-        expectedQuery !== null &&
-        JSON.stringify(expectedQuery) === JSON.stringify(requestQuery)
-    );
-}
-
-function normalizeMockBody(value) {
-    if (value === null || value === undefined) {
-        return value;
-    }
-
-    if (typeof value === "string") {
-        try {
-            return normalizeMockBody(JSON.parse(value));
-        } catch {
-            return value;
-        }
-    }
-
+function normalizeRequestValue(value) {
     if (Array.isArray(value)) {
-        return value.map(normalizeMockBody);
+        return value.map(normalizeRequestValue);
     }
-
-    if (typeof value === "object") {
+    if (value && typeof value === "object") {
         return Object.keys(value)
             .sort()
             .reduce((normalized, key) => {
-                normalized[key] = normalizeMockBody(value[key]);
+                normalized[key] = normalizeRequestValue(value[key]);
                 return normalized;
             }, {});
     }
-
     return value;
 }
 
-function matchesMockBody(
-    mockBody,
-    requestBody,
-    method,
-    ignoredRequestKeys = [],
-) {
-    if (method !== "POST") {
-        return true;
+function getRequestIdentity(req) {
+    const url = new URL(req.originalUrl, "http://localhost");
+    const query = [...url.searchParams.entries()].sort(
+        ([keyA, valueA], [keyB, valueB]) =>
+            keyA.localeCompare(keyB) || valueA.localeCompare(valueB),
+    );
+    const request = {
+        method: req.method,
+        path: req.path,
+        query,
+    };
+
+    if (req.method === "POST") {
+        request.body = normalizeRequestValue(req.body);
     }
 
-    if (mockBody === null || mockBody === undefined) {
-        return true;
+    const requestKey = createHash("sha256")
+        .update(JSON.stringify(request))
+        .digest("hex");
+
+    return { request, requestKey };
+}
+
+app.use(async (req, res, next) => {
+    if (!isDemoTrackedRequest(req)) {
+        return next();
     }
 
-    const comparableRequestBody = { ...requestBody };
-    for (const key of ignoredRequestKeys) {
-        if (!Object.hasOwn(mockBody, key)) {
-            delete comparableRequestBody[key];
+    res.set("Cache-Control", "no-store");
+
+    try {
+        const settings = await Settings.findOne(
+            {},
+            { demoModeEnabled: 1, _id: 0 },
+        ).lean();
+
+        if (settings?.demoModeEnabled) {
+            const { requestKey } = getRequestIdentity(req);
+            const savedResponse = await DemoResponse.findOne(
+                { requestKey },
+                { statusCode: 1, response: 1, _id: 0 },
+            ).lean();
+
+            if (!savedResponse) {
+                return res.status(404).json({
+                    error: "Ответ для этого запроса не записан для Demo-режима.",
+                });
+            }
+
+            return res.status(savedResponse.statusCode).json(savedResponse.response);
         }
-    }
 
-    return JSON.stringify(normalizeMockBody(mockBody)) ===
-        JSON.stringify(normalizeMockBody(comparableRequestBody));
-}
+        if (env.DEMO_RECORDING_ENABLED !== "true") {
+            return next();
+        }
 
-async function findJiraMock(req, demoModeEnabled) {
-    if (!demoModeEnabled) {
-        return null;
-    }
+        const { request, requestKey } = getRequestIdentity(req);
+        const sendJson = res.json.bind(res);
+        res.json = (body) => {
+            if (res.statusCode < 200 || res.statusCode >= 300) {
+                return sendJson(body);
+            }
 
-    const mocks = await JiraMock.find({
-        $or: [{ method: req.method }, { method: null }],
-    });
-    const matchingMocks = mocks.filter((mock) => {
-        const comparisons = {
-            method:
-                mock.method === null ||
-                mock.method === undefined ||
-                mock.method === req.method,
-            path: matchesMockPath(mock.path, req.path),
-            query: matchesMockQuery(
-                mock.query,
-                req.originalUrl,
-                req.path === "/search" ? ["limit"] : [],
-            ),
-            body: matchesMockBody(
-                mock.body,
-                req.body,
-                req.method,
-                req.path === "/search/start" ? ["countLimit"] : [],
-            ),
-        };
-        const matched = Object.values(comparisons).every(Boolean);
+            let response = body;
+            if (
+                req.method === "GET" &&
+                req.path === "/settings" &&
+                response &&
+                typeof response === "object"
+            ) {
+                response = JSON.parse(JSON.stringify(response));
+                response.jiraPassword = "";
+            }
 
-        console.log(
-            "[jira-mock] comparison",
-            JSON.stringify(
+            DemoResponse.findOneAndUpdate(
+                { requestKey },
                 {
-                    mockId: mock._id,
-                    mock: {
-                        method: mock.method,
-                        path: mock.path,
-                        query: mock.query,
-                        body: mock.body,
+                    $set: {
+                        request,
+                        statusCode: res.statusCode,
+                        response,
                     },
-                    request: {
-                        method: req.method,
-                        path: req.path,
-                        query: req.query,
-                        body: req.body,
-                    },
-                    comparisons,
-                    result: matched ? "matched" : "not matched",
                 },
-                (_key, value) =>
-                    value === undefined ? "<undefined>" : value,
-            ),
-        );
+                { upsert: true, returnDocument: "after" },
+            )
+                .then(() => sendJson(body))
+                .catch((error) => {
+                    console.error("Не удалось записать ответ для Demo-режима:", error);
+                    if (!res.headersSent) {
+                        res.statusCode = 500;
+                        sendJson({
+                            error: "Не удалось сохранить ответ для Demo-режима.",
+                        });
+                    }
+                });
 
-        return matched;
-    });
+            return res;
+        };
 
-    matchingMocks.sort((first, second) => {
-        const specificity = (mock) =>
-            ["method", "path", "query", "body"].filter(
-                (field) => mock[field] !== null && mock[field] !== undefined,
-            ).length;
-
-        return specificity(second) - specificity(first);
-    });
-
-    return matchingMocks[0] ?? null;
-}
-
-async function respondWithJiraMock(req, res, demoModeEnabled, transformResponse) {
-    const mock = await findJiraMock(req, demoModeEnabled);
-    if (!mock) {
-        return false;
+        return next();
+    } catch (error) {
+        console.error("Ошибка обработки Demo-режима:", error);
+        return res.status(500).json({
+            error: "Не удалось подготовить Demo-ответ.",
+        });
     }
-
-    const response = transformResponse
-        ? transformResponse(mock.response)
-        : mock.response;
-    res.status(200).json(response);
-    return true;
-}
+});
 
 async function getQueryList(res) {
     try {
@@ -718,22 +661,6 @@ async function getSprints(req, res) {
             { _id: 0, "teamMembers._id": 0 },
         );
 
-        if (
-            settings?.demoModeEnabled &&
-            (await respondWithJiraMock(
-                req,
-                res,
-                settings.demoModeEnabled,
-                (response) => filterAndSortSprints(
-                    Array.isArray(response)
-                        ? response
-                        : response?.values ?? [],
-                ),
-            ))
-        ) {
-            return;
-        }
-
         const config = {
             baseUrl: settings.jiraServer,
             username: settings.jiraLogin,
@@ -807,22 +734,6 @@ async function getIssuesByJql(req, res) {
                 .json({ error: "Лимит элементов должен быть от 1 до 1000." });
         }
 
-        const settings = await Settings.findOne({}, { demoModeEnabled: 1 });
-        if (
-            settings?.demoModeEnabled &&
-            (await respondWithJiraMock(
-                req,
-                res,
-                settings.demoModeEnabled,
-                (response) =>
-                    Array.isArray(response)
-                        ? response.slice(0, requestedLimit)
-                        : response,
-            ))
-        ) {
-            return;
-        }
-
         const jira = await JiraClient.getConnection(undefined, {
             signal: controller.signal,
         });
@@ -861,13 +772,6 @@ async function startSearch(req, res) {
             {},
             { _id: 0, "teamMembers._id": 0 },
         );
-        if (
-            settings?.demoModeEnabled &&
-            (await respondWithJiraMock(req, res, settings.demoModeEnabled))
-        ) {
-            return;
-        }
-
         if (!jql) {
             return res.status(400).json({ error: "Параметр 'jql' обязателен." });
         }
@@ -935,14 +839,6 @@ async function startSearch(req, res) {
 
 async function getSearchStatus(req, res) {
     try {
-        const settings = await Settings.findOne({}, { demoModeEnabled: 1 });
-        if (
-            settings?.demoModeEnabled &&
-            (await respondWithJiraMock(req, res, settings.demoModeEnabled))
-        ) {
-            return;
-        }
-
         const { taskId } = req.params;
         const task = activeTasks.get(taskId);
 
